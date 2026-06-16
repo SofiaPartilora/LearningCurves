@@ -835,11 +835,7 @@ ggsave("learning_curve_ipl.png", width = 12, height = 6, dpi = 300)
 
 
 p      <- 70      # parametri stimati dal modello lineare proxy
-R2_adj <- r2_test  # R² aggiustato, basandoci sullo studio di campagnini 
-#Questo è l'R2 che puoi usare come input per Riley al posto di R2_app, 
-#perché, come specifica Riley et al., quando R2 proviene da un dataset di validazione esterna
-#non è necessario aggiustarlo per l'ottimismo: 
-#è già una stima diretta della performance del modello su nuovi individui, priva di overfitting
+R2_app <- 0.837^2  # R² dello studio di campagnini 
 sd_y   <- sd(development_syn$mbi_t1)   # deviazione standard del mBI nel tuo dataset
 mean_y <- mean(development_syn$mbi_t1) # media del mBI nel tuo dataset
 delta  <- 3      # margine di errore accettabile in punti mBI
@@ -854,18 +850,29 @@ cat(sprintf("mean_y = %.2f\n", mean_y))
 
 # ── C(i): shrinkage >= 0.9 ──────────────────────────────
 S_target <- 0.90
-shrinkage_fn <- function(n, p, R2_adj) {
-  R2_app <- (R2_adj * (n - p - 1) + p) / (n - 1)
-  1 + (p - 2) / (n * log(1 - R2_app))
+shrinkage_fn <- function(n, p, R2_app) {
+  R2_adj <- (R2_app * (n - 1) - p) / (n - p - 1)
+  1 + (p - 2) / (n * log(1 - R2_adj))
 }
 n_C1 <- p + 2
-while (shrinkage_fn(n_C1, p, R2_adj) < S_target) n_C1 <- n_C1 + 1
+while (shrinkage_fn(n_C1, p, R2_app) < S_target) n_C1 <- n_C1 + 1
 cat(sprintf("C(i)   - Shrinkage >= 0.90:           n = %d\n", n_C1))
 
 
-# ── C(ii): |R²app - R²adj| <= 0.05 ─────────────────────
-n_C2 <- ceiling(1 + p * (1 - R2_adj) / opt)
-cat(sprintf("C(ii)  - |R²app - R²adj| <= 0.05:    n = %d\n", n_C2))
+# ---- C(ii): |R²app - R²adj| <= 0.05 ----
+# Funzione per calcolare R²_adj dato n
+R2_adj_fn <- function(n, p, R2_app) {
+  (R2_app * (n - 1) - p) / (n - p - 1)
+}
+
+# Ricerca del minimo n che soddisfa il criterio
+n_C2 <- p + 2   # valore minimo possibile
+
+while (abs(R2_app - R2_adj_fn(n_C2, p, R2_app)) > opt) {
+  n_C2 <- n_C2 + 1
+}
+
+cat(sprintf("C(ii) - |R²app - R²adj| <= 0.05: n = %d\n", n_C2))
 
 
 # ── C(iii): MMOE <= 1.1 → n = 234 + p ──────────────────
@@ -873,9 +880,30 @@ n_C3 <- 234 + p
 cat(sprintf("C(iii) - MMOE <= 1.1:                n = %d\n", n_C3))
 
 
-# ── C(iv): stima precisa intercetta ─────────────────────
-n_C4 <- ceiling((1.96 / delta)^2 * sd_y^2 * (1 - R2_adj))
-cat(sprintf("C(iv)  - Stima precisa intercetta:   n = %d\n", n_C4))
+# ---- C(iv): stima precisa dell'intercetta ----
+# funzione per calcolare R2_adj dato n
+R2_adj_fn <- function(n, p, R2_app) {
+  (R2_app * (n - 1) - p) / (n - p - 1)
+}
+
+# ricerca del minimo n che soddisfa C(iv)
+n_C4 <- p + 2
+
+while ( TRUE ) {
+  
+  R2_adj <- R2_adj_fn(n_C4, p, R2_app)
+  
+  # criterio C(iv):
+  # n >= (1.96/delta)^2 * sd_y^2 * (1 - R2_adj)
+  required_n <- (1.96/delta)^2 * sd_y^2 * (1 - R2_adj)
+  
+  if (n_C4 >= required_n) break
+  
+  n_C4 <- n_C4 + 1
+}
+
+cat(sprintf("C(iv) - Stima precisa intercetta: n = %d\n", n_C4))
+
 
 
 # ── Risultato finale ─────────────────────────────────────
@@ -887,6 +915,4 @@ cat(sprintf("  C(i) = %d | C(ii) = %d | C(iii) = %d | C(iv) = %d\n",
             n_C1, n_C2, n_C3, n_C4))
 cat(sprintf("  >> n* richiesto: %d\n", n_riley))
 cat(sprintf("  >> Criterio determinante: %s\n", criterio))
-
-
 
