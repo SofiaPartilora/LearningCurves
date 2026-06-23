@@ -111,6 +111,11 @@ for (i in seq_along(id_imp)){
 }
 
 
+# elimino le variabili con più del 50% di missing 
+perc_missing <- colMeans(is.na(clean_data)) * 100
+vars_da_rimuovere <- names(perc_missing[perc_missing >= 50])
+
+clean_data <- clean_data[, !(names(clean_data) %in% vars_da_rimuovere)]
 
 
 # DATASET PULITO
@@ -263,6 +268,99 @@ write.csv(dev_augmented, "development_synthetic/development_syn.csv", row.names 
 
 cat("Development:", n_real, "| synthetic:", n_synth, "| totale:", nrow(dev_augmented), "\n")
 
+
+
+# ======================================================= #
+#                    ANALISI DESCRITTIVA                  #
+# ======================================================= #
+
+library(tidyverse)
+library(dplyr)
+library(tableone)
+
+
+dev_data <- read_csv('hold_out/development.csv')
+test_data <- read_csv('hold_out/test.csv')
+
+train1 <- read_csv('folds_imputed/train_fold1.csv')
+train2 <- read_csv('folds_imputed/train_fold2.csv')
+train3 <- read_csv('folds_imputed/train_fold3.csv')
+train4 <- read_csv('folds_imputed/train_fold4.csv')
+train5 <- read_csv('folds_imputed/train_fold5.csv')
+
+train_imp <- rbind(train1, train2, train3, train4, train5)
+
+syn_train1 <- read_csv('folds_synthetic/train_syn_fold1.csv')
+syn_train2 <- read_csv('folds_synthetic/train_syn_fold2.csv')
+syn_train3 <- read_csv('folds_synthetic/train_syn_fold3.csv')
+syn_train4 <- read_csv('folds_synthetic/train_syn_fold4.csv')
+syn_train5 <- read_csv('folds_synthetic/train_syn_fold5.csv')
+
+syn_train <- rbind(syn_train1, syn_train2, syn_train3, syn_train4, syn_train5)
+
+
+
+get_bin_vars <- function(df) {
+  names(df)[sapply(df, function(x) {
+    ux <- unique(na.omit(x))
+    all(ux %in% c(0,1))
+  })]
+}
+
+make_tableone <- function(df1, df2, label1, label2) {
+  
+  df1 <- df1 %>% mutate(group = label1)
+  df2 <- df2 %>% mutate(group = label2)
+  
+  combined <- bind_rows(df1, df2)
+  
+  bin_vars <- get_bin_vars(combined)
+  
+  tab <- CreateTableOne(
+    vars = setdiff(names(combined), "group"),
+    strata = "group",
+    data = combined,
+    factorVars = bin_vars,
+    test = TRUE
+  )
+  
+  print(tab, test = TRUE)
+}
+extract_tableone <- function(tab) {
+  df <- print(
+    tab,
+    nonnormal = TRUE,
+    quote = FALSE,
+    noSpaces = TRUE,
+    test = TRUE,
+    printToggle = FALSE
+  )
+  
+  df <- as.data.frame(df)
+  df <- tibble::rownames_to_column(df, "variable")
+  df
+}
+raw_data <- raw_data %>%
+  mutate(across(where(is.character),
+                ~ suppressWarnings(as.numeric(gsub(",", ".", .)))))
+
+
+# table 1: raw vs clean dataset
+
+raw_clean_table <- make_tableone(raw_data, clean_data, "raw", "clean")
+View(raw_clean_table)
+
+# --------
+# table 2: dev vs test
+
+dev_test_table <- make_tableone(dev_data, test_data, "dev", "test_set")
+View(dev_test_table)
+
+# --------
+# table 3: imp vs syn trains
+
+train_compare_table <- make_tableone(train_imp, syn_train, "imputed", "synthetic")
+View(train_compare_table)
 
 
 # ======================================================= #
@@ -848,15 +946,18 @@ opt    <- 0.05    # ottimismo massimo accettabile in R²
 cat(sprintf("sd_y   = %.2f\n", sd_y))
 cat(sprintf("mean_y = %.2f\n", mean_y))
 
-# ── C(i): shrinkage >= 0.9 ──────────────────────────────
+# ── C(i): shrinkage >= 0.9 ────────────────────────────
+# R2_app = R2_adj = 0.634 (da validazione esterna)
+#R2_app <- 0.796^2
+R2_app <- r2_test
 S_target <- 0.90
 shrinkage_fn <- function(n, p, R2_app) {
-  R2_adj <- (R2_app * (n - 1) - p) / (n - p - 1)
-  1 + (p - 2) / (n * log(1 - R2_adj))
+  1 + (p - 2) / (n * log(1 - R2_app))
 }
 n_C1 <- p + 2
 while (shrinkage_fn(n_C1, p, R2_app) < S_target) n_C1 <- n_C1 + 1
 cat(sprintf("C(i)   - Shrinkage >= 0.90:           n = %d\n", n_C1))
+
 
 
 # ---- C(ii): |R²app - R²adj| <= 0.05 ----
@@ -864,14 +965,11 @@ cat(sprintf("C(i)   - Shrinkage >= 0.90:           n = %d\n", n_C1))
 R2_adj_fn <- function(n, p, R2_app) {
   (R2_app * (n - 1) - p) / (n - p - 1)
 }
-
 # Ricerca del minimo n che soddisfa il criterio
 n_C2 <- p + 2   # valore minimo possibile
-
 while (abs(R2_app - R2_adj_fn(n_C2, p, R2_app)) > opt) {
   n_C2 <- n_C2 + 1
 }
-
 cat(sprintf("C(ii) - |R²app - R²adj| <= 0.05: n = %d\n", n_C2))
 
 
@@ -880,39 +978,16 @@ n_C3 <- 234 + p
 cat(sprintf("C(iii) - MMOE <= 1.1:                n = %d\n", n_C3))
 
 
-# ---- C(iv): stima precisa dell'intercetta ----
-# funzione per calcolare R2_adj dato n
-R2_adj_fn <- function(n, p, R2_app) {
-  (R2_app * (n - 1) - p) / (n - p - 1)
-}
+# ── Criterio 4: Precisione sulla media dell’esito (± delta punti mBI) ─
+# Richiedo che l’IC al 95% per la media abbia semi-ampiezza ≤ delta:
+# SE(mean) = sd_y / sqrt(n) ≤ delta / z_(1-α/2)
+alpha <- 0.05
+z_975 <- qnorm(1 - alpha/2)
 
-# ricerca del minimo n che soddisfa C(iv)
-n_C4 <- p + 2
-
-while ( TRUE ) {
-  
-  R2_adj <- R2_adj_fn(n_C4, p, R2_app)
-  
-  # criterio C(iv):
-  # n >= (1.96/delta)^2 * sd_y^2 * (1 - R2_adj)
-  required_n <- (1.96/delta)^2 * sd_y^2 * (1 - R2_adj)
-  
-  if (n_C4 >= required_n) break
-  
-  n_C4 <- n_C4 + 1
-}
-
-cat(sprintf("C(iv) - Stima precisa intercetta: n = %d\n", n_C4))
+n_C4 <- ceiling((z_975 * sd_y / delta)^2)
+cat(sprintf("Criterio 4 - Precisione ±%d punti mBI: n = %d\n", delta, n_C4))
 
 
-
-# ── Risultato finale ─────────────────────────────────────
-n_riley  <- max(n_C1, n_C2, n_C3, n_C4)
-criterio <- c("C(i)", "C(ii)", "C(iii)", "C(iv)")[which.max(c(n_C1, n_C2, n_C3, n_C4))]
-
-cat(sprintf("\n=== RILEY et al. (2019) ===\n"))
-cat(sprintf("  C(i) = %d | C(ii) = %d | C(iii) = %d | C(iv) = %d\n",
-            n_C1, n_C2, n_C3, n_C4))
-cat(sprintf("  >> n* richiesto: %d\n", n_riley))
-cat(sprintf("  >> Criterio determinante: %s\n", criterio))
-
+# ── Dimensione campionaria finale secondo Riley (outcome continuo) ───
+n_Riley <- max(n_C1, n_C2, n_C3, n_C4)
+cat(sprintf("n finale (max criteri 1–4):           n = %d\n", n_Riley))
