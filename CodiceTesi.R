@@ -947,9 +947,8 @@ cat(sprintf("sd_y   = %.2f\n", sd_y))
 cat(sprintf("mean_y = %.2f\n", mean_y))
 
 # ── C(i): shrinkage >= 0.9 ────────────────────────────
-# R2_app = R2_adj = 0.634 (da validazione esterna)
+R2_app = R2_adj = 0.634 (da validazione esterna)
 #R2_app <- 0.796^2
-R2_app <- r2_test
 S_target <- 0.90
 shrinkage_fn <- function(n, p, R2_app) {
   1 + (p - 2) / (n * log(1 - R2_app))
